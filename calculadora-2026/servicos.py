@@ -346,11 +346,11 @@ COLUNAS_NFE = [
 
 COLUNAS_VA = [
     "Data/hora do envio", "Cálculo", "Data da simulação", "Vendedor", "Cliente", "CNPJ",
-    "Orçamento", "Nº do pedido", "Arquiteto (RT)", "Itens", "Quantidade total",
-    "Desconto à vista (%)", "% NF de produto", "% NF de serviço",
+    "Orçamento", "Nº do pedido", "Arquiteto (RT)", "Município de entrega", "Valor dos produtos (site)",
+    "Política (%)", "Total Itens (tabela 311)", "% NF de produto", "% NF de serviço",
     "NF de produto (Cavaletti)", "IPI na NF de produto", "NF de serviço (Minimal)",
     "CBS", "IBS", "Total do pedido", "% RT", "RT do arquiteto",
-    "ISS", "PIS/COFINS", "Valor líquido dos serviços", "Comissão do vendedor",
+    "ISS", "PIS/COFINS", "Frete interno", "Montagem interna", "% comissão PJ", "Comissão do PJ",
     "Comissionamento empresa",
 ]
 

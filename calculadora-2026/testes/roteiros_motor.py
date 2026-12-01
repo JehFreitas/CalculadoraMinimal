@@ -282,29 +282,45 @@ for ano in ("2026", "2027"):
     cfgc = json.loads(json.dumps(CCAV))
     if cfgc["2027"].get("cbs") is None:
         cfgc["2027"]["cbs"] = 8.8
-    for share in (50, 60, 70, 80, 85, 100):
-        for rt in (0, 5, 10, 15, 20):
-            for desc in (0, 5):
+    for valor in (8297.76, 2083491.67, 1000):
+        for pol in (0, 15, 35, 40, 52, 52.01, 60):
+            for cen in cfgc["cenarios"]:
                 n[0] += 1
-                tag = f"CAV {ano} share{share} rt{rt} desc{desc}"
-                itens = [dict(descricao="Cadeira", custo=1000, ipi=3.25, entrega=50, qtd=10),
-                         dict(descricao="Mesa", custo=2500.5, ipi=0, entrega=0, qtd=1)]
+                tag = f"CAV {ano} valor{valor:.2f} pol{pol} rt{cen['rt']}"
                 try:
-                    rc = cavaletti.calcular(dict(itens=itens, share_produto=share, desconto_avista=desc, rt=rt), cfgc, ano)
+                    rc = cavaletti.calcular(dict(valor_produtos=valor, politica=pol, rt=cen["rt"]), cfgc, ano)
                 except Exception as ex:
                     falha(tag, repr(ex)); continue
-                if abs(rc["nf_produto"] + rc["nf_servico"] + rc["cbs"] + rc["ibs"] - rc["total_cliente"]) > C:
-                    falha(tag, "total cliente ≠ NF produto + NF serviço")
-                if abs(rc["nf_produto"] / rc["total"] - D(share) / 100) > D("0.000001"):
-                    falha(tag, "participação da NF de produto errada")
-                if abs(rc["nf_servico"] - rc["rt"] - rc["impostos"] - rc["liquido"]) > C:
-                    falha(tag, "líquido ≠ serviço − RT − impostos")
-                srv = 100 - share
-                esp_max = max([f["rt_maximo"] for f in CCAV["tabela_rt"] if srv >= f["servico_minimo"]] or [0])
-                if rc["rt_acima"] != (rt > esp_max):
-                    falha(tag, f"RT acima={rc['rt_acima']} mas máximo {esp_max}%")
-                if rc["liquido"] < 0 and not rc["rt_acima"]:
-                    falha(tag, f"líquido negativo {rc['liquido']:.2f} com RT dentro do permitido")
+                if abs(rc["nf_produto"] + rc["nf_servico"] - rc["total"]) > C:
+                    falha(tag, "total do pedido ≠ NF produto + NF serviço")
+                if abs(rc["nf_produto"] + rc["nf_servico_total"] - rc["total_cliente"]) > C:
+                    falha(tag, "total cliente ≠ NF produto + NF serviço (com CBS/IBS)")
+                ipi_ano = D(0) if ano == "2027" and cfgc["2027"].get("ipi_zero", True) else D("0.0325")
+                if abs(rc["nf_produto"] - D(str(valor)) / D("1.0325") * (1 + ipi_ano) / D(str(cfgc["markup"]))) > C:
+                    falha(tag, "NF Cavaletti ≠ custo do site (valor ÷ markup)")
+                soma = rc["rt"] + rc["impostos"] + rc["frete"] + rc["montagem"] + rc["comissao"] + rc["empresa"]
+                if abs(soma - rc["nf_servico"]) > C:
+                    falha(tag, "NF de serviço ≠ RT + impostos + frete + montagem + comissão + empresa")
+                if rc["politica_acima"] != (pol > cfgc["desconto_maximo"]):
+                    falha(tag, f"política acima={rc['politica_acima']}")
+                if ano == "2026" and pol <= 52 and rc["empresa"] <= 0:
+                    falha(tag, f"MC negativa {rc['empresa']:.2f} dentro da política")
+
+# Exemplos validados com o Custos (pedido de R$ 1.000.076 com 52%; carrinho de R$ 8.297,76)
+esperados = [
+    (2083491.67, 52, 0, dict(total=1000076.00, nf_produto=575550.18, nf_servico=424525.82, comissao=84905.16, empresa=254450.74)),
+    (2083491.67, 52, 5, dict(rt=50003.80, comissao=63678.87, empresa=225673.23)),
+    (2083491.67, 52, 10, dict(rt=100007.60, comissao=42452.58, empresa=196895.72)),
+    (8297.76, 52, 5, dict(total=3982.92, nf_produto=2292.20, nf_servico=1690.72, total_itens=8036.57, rt=199.15, empresa=898.77)),
+]
+for valor, pol, rt, esp in esperados:
+    n[0] += 1
+    rc = cavaletti.calcular(dict(valor_produtos=valor, politica=pol, rt=rt), CCAV, "2026")
+    for chave, v in esp.items():
+        if abs(rc[chave] - D(str(v))) > D("0.02"):
+            falha(f"CAV exemplo {valor:.2f} rt{rt}", f"{chave} = {rc[chave]:.2f}, esperado {v}")
+    if abs(rc["share_servico"] - D("0.4244935")) > D("0.000005"):
+        falha(f"CAV exemplo {valor:.2f} rt{rt}", f"% venda assistida {rc['share_servico']}")
 
 print(f"{n[0]} roteiros no motor; {len(falhas)} falhas")
 for f in falhas:

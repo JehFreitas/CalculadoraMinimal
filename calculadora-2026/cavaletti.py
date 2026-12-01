@@ -1,15 +1,19 @@
 # cavaletti.py
-# Venda Assistida Cavaletti: o fabricante emite a NF de produto direto ao cliente
-# e a Minimal emite a NF de serviço. Mesma lógica da planilha usada com a Frisokar,
-# ajustada para o lucro real.
+# Venda Assistida Cavaletti (só capital e Grande São Paulo).
+# A Cavaletti emite a NF de produto ao cliente, entrega na Minimal, e a Minimal monta,
+# entrega e emite a NF de serviço. O orçamento no Focco leva só as cadeiras (tabela 311)
+# com a política; o contrato explica a divisão entre as duas notas.
 #
-#   NF de produto (fabricante) = (custo + IPI + entrega/montagem) × qtd × (1 − desconto à vista)
-#   Total do pedido             = NF de produto ÷ % da NF de produto
-#   NF de serviço (Minimal)     = Total − NF de produto
-#   RT do arquiteto             = (Total − IPI da NF de produto) × % RT
-#   Impostos da NF de serviço   = 2026: PIS/COFINS + ISS · 2027: ISS (CBS/IBS por fora)
-#   Valor líquido dos serviços  = NF de serviço − RT − impostos
-#   Comissão do vendedor        = líquido × % comissão (o restante fica para a empresa)
+#   Valor dos produtos        = total da compra no site da Cavaletti (preço cheio = custo × 3,62, com IPI)
+#   Total Itens (tabela 311)  = valor dos produtos ÷ (1 + IPI)
+#   Total do pedido           = Total Itens × (1 − política) × (1 + IPI)
+#   NF de produto (Cavaletti) = valor dos produtos ÷ 3,62  (custo, com IPI)
+#   NF de serviço (Minimal)   = Total do pedido − NF de produto
+#   RT do arquiteto           = Total do pedido × % RT      (RT 0/5/10 → cenário 80/20, 85/15, 90/10)
+#   Impostos da NF de serviço = 2026: ISS + PIS/COFINS · 2027: ISS (CBS/IBS por fora)
+#   Frete e montagem internos = NF de produto × 3% e × 3,5% (não são cobrados do cliente)
+#   Comissão do PJ            = NF de serviço × % do cenário (20/15/10)
+#   Comissionamento empresa   = NF de serviço − RT − impostos − frete − montagem − comissão (MC)
 
 import json
 import os
@@ -18,11 +22,41 @@ from decimal import Decimal
 from calculo import PASTA, d, pct
 
 CONFIG_PATH = os.path.join(PASTA, "config_cavaletti.json")
+CENTAVO = Decimal("0.01")
+
+PADRAO = {
+    "markup": 3.62,
+    "ipi": 3.25,
+    "desconto_maximo": 52,
+    "frete_interno": 3,
+    "montagem_interna": 3.5,
+    "cenarios": [
+        {"rt": 0, "minimal": 80, "comissao_pj": 20},
+        {"rt": 5, "minimal": 85, "comissao_pj": 15},
+        {"rt": 10, "minimal": 90, "comissao_pj": 10},
+    ],
+    "municipios": [
+        "São Paulo", "Arujá", "Barueri", "Biritiba-Mirim", "Caieiras", "Cajamar", "Carapicuíba", "Cotia",
+        "Diadema", "Embu das Artes", "Embu-Guaçu", "Ferraz de Vasconcelos", "Francisco Morato",
+        "Franco da Rocha", "Guararema", "Guarulhos", "Itapecerica da Serra", "Itapevi", "Itaquaquecetuba",
+        "Jandira", "Juquitiba", "Mairiporã", "Mauá", "Mogi das Cruzes", "Osasco", "Pirapora do Bom Jesus",
+        "Poá", "Ribeirão Pires", "Rio Grande da Serra", "Salesópolis", "Santa Isabel", "Santana de Parnaíba",
+        "Santo André", "São Bernardo do Campo", "São Caetano do Sul", "São Lourenço da Serra", "Suzano",
+        "Taboão da Serra", "Vargem Grande Paulista",
+    ],
+}
 
 
 def carregar_config(path=CONFIG_PATH):
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        return completar(json.load(f))
+
+
+def completar(cfg):
+    """Preenche parâmetros novos que ainda não estejam no config salvo."""
+    for chave, valor in PADRAO.items():
+        cfg.setdefault(chave, json.loads(json.dumps(valor)))
+    return cfg
 
 
 def salvar_config(cfg, path=CONFIG_PATH):
@@ -41,51 +75,37 @@ def pronto_para_uso(cfg, ano):
     return True, ""
 
 
-def rt_maximo(cfg, share_servico):
-    """Maior % de RT permitido para a participação da NF de serviço no pedido."""
-    maximo = Decimal(0)
-    for faixa in sorted(cfg["tabela_rt"], key=lambda x: x["servico_minimo"]):
-        if share_servico + Decimal("0.00001") >= pct(faixa["servico_minimo"]):
-            maximo = pct(faixa["rt_maximo"])
-    return maximo
+def cenario(cfg, rt):
+    """Cenário (divisão Minimal/PJ) do % de RT escolhido, ou None."""
+    for c in cfg["cenarios"]:
+        if abs(d(c["rt"]) - d(rt)) < Decimal("0.0000001"):
+            return c
+    return None
 
 
 def calcular(e, cfg, ano):
     """
-    e["itens"]: lista de dicts {descricao, custo, ipi, entrega, qtd}
-      custo   = preço unitário do fabricante, sem IPI
-      ipi     = % de IPI do item (2027: zerado se ipi_zero)
-      entrega = custo unitário de retirada, entrega e montagem
-    e["share_produto"] (%), e["desconto_avista"] (%), e["rt"] (%)
+    e["valor_produtos"]: total da compra no site da Cavaletti (R$, com IPI)
+    e["politica"]: desconto da política (%) · e["rt"]: RT do arquiteto (%), um dos cenários
     """
     p = cfg[ano]
-    desc = pct(e.get("desconto_avista"))
-    ipi_zero = ano == "2027" and p.get("ipi_zero", True)
+    site = d(e.get("valor_produtos"))
+    desc = pct(e.get("politica"))
+    ipi_site = pct(cfg["ipi"])
+    ipi = Decimal(0) if ano == "2027" and p.get("ipi_zero", True) else ipi_site
+    cen = cenario(cfg, e.get("rt")) or {"rt": e.get("rt"), "minimal": 0, "comissao_pj": 0}
 
-    linhas = []
-    base_total = ipi_total = entrega_total = qtd_total = Decimal(0)
-    for it in e["itens"]:
-        qtd = d(it.get("qtd"))
-        base = d(it.get("custo")) * qtd
-        ipi = Decimal(0) if ipi_zero else base * pct(it.get("ipi"))
-        entrega = d(it.get("entrega")) * qtd
-        linhas.append(dict(descricao=it.get("descricao") or "", qtd=qtd, base=base,
-                           ipi=ipi, entrega=entrega, bruto=base + ipi + entrega))
-        base_total += base
-        ipi_total += ipi
-        entrega_total += entrega
-        qtd_total += qtd
-
-    nf_produto = (base_total + ipi_total + entrega_total) * (1 - desc)
-    ipi_nf = ipi_total * (1 - desc)
-    share = pct(e["share_produto"])
-    total = nf_produto / share if share else Decimal(0)
+    total_itens = site / (1 + ipi_site)
+    itens_liquido = total_itens * (1 - desc)
+    ipi_itens = itens_liquido * ipi
+    total = (itens_liquido + ipi_itens).quantize(CENTAVO)
+    nf_produto = (total_itens * (1 + ipi) / d(cfg["markup"])).quantize(CENTAVO)
+    ipi_nf = nf_produto - nf_produto / (1 + ipi)
     nf_servico = total - nf_produto
-    share_servico = 1 - share
+    pct_venda_assistida = (nf_servico / itens_liquido / (1 + ipi)) if itens_liquido else Decimal(0)
 
-    rt_pct = pct(e.get("rt"))
-    rt_max = rt_maximo(cfg, share_servico)
-    rt = (total - ipi_nf) * rt_pct
+    rt_pct = pct(cen["rt"])
+    rt = total * rt_pct
 
     iss = nf_servico * pct(p["iss"])
     if ano == "2026":
@@ -98,10 +118,12 @@ def calcular(e, cfg, ano):
         cbs = base_cbs * pct(p.get("cbs") or 0)
         ibs = base_cbs * pct(p.get("ibs") or 0)
     impostos = iss + pis_cofins
-    liquido = nf_servico - rt - impostos
 
-    comissao = liquido * pct(p["comissao_vendedor"])
-    empresa = liquido - comissao
+    frete = nf_produto * pct(cfg["frete_interno"])
+    montagem = nf_produto * pct(cfg["montagem_interna"])
+    comissao_pct = pct(cen["comissao_pj"])
+    comissao = nf_servico * comissao_pct
+    empresa = nf_servico - rt - impostos - frete - montagem - comissao
     if p.get("empresa_tem_lucro"):
         aliq_ir = pct(p["irpj"]) + pct(p["csll"]) + (pct(p["adicional_ir"]) if p.get("aplicar_adicional_ir") else 0)
     else:
@@ -111,14 +133,18 @@ def calcular(e, cfg, ano):
     nf_servico_total = nf_servico + cbs + ibs
     total_cliente = nf_produto + nf_servico_total
     return dict(
-        linhas=linhas, qtd_total=qtd_total, base_total=base_total, ipi_nf=ipi_nf,
-        entrega_total=entrega_total * (1 - desc), nf_produto=nf_produto,
-        nf_servico=nf_servico, nf_servico_total=nf_servico_total, total=total,
-        total_cliente=total_cliente, share_produto=share, share_servico=share_servico,
-        valor_unitario=(total_cliente / qtd_total) if qtd_total else Decimal(0),
-        rt_pct=rt_pct, rt_max=rt_max, rt_acima=rt_pct > rt_max + Decimal("0.0000001"), rt=rt,
+        valor_produtos=site, politica=desc, total_itens=total_itens, itens_liquido=itens_liquido,
+        ipi_itens=ipi_itens, total=total, nf_produto=nf_produto, ipi_nf=ipi_nf,
+        nf_servico=nf_servico, nf_servico_total=nf_servico_total, total_cliente=total_cliente,
+        share_produto=(nf_produto / total) if total else Decimal(0),
+        share_servico=(nf_servico / total) if total else Decimal(0),
+        pct_venda_assistida=pct_venda_assistida,
+        cenario=cen, rt_pct=rt_pct, rt=rt,
         iss=iss, pis_cofins=pis_cofins, cbs=cbs, ibs=ibs, impostos=impostos,
-        liquido=liquido, comissao=comissao, empresa=empresa, ir=ir,
-        resultado_empresa=empresa - ir,
-        comissao_sobre_pedido=(comissao / total_cliente) if total_cliente else Decimal(0),
+        frete=frete, montagem=montagem, comissao_pct=comissao_pct, comissao=comissao,
+        empresa=empresa, ir=ir, resultado_empresa=empresa - ir,
+        empresa_sobre_pedido=(empresa / total) if total else Decimal(0),
+        comissao_sobre_pedido=(comissao / total) if total else Decimal(0),
+        politica_acima=desc > pct(cfg["desconto_maximo"]) + Decimal("0.0000001"),
+        servico_negativo=nf_servico <= 0,
     )
