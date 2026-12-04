@@ -613,28 +613,27 @@ def render(ano):
                 if km_auto is not None:
                     # CNPJ consultado e rota calculada: o km vem do endereço e não pode ser alterado
                     ss[k("km_ida_volta")] = km_auto
+                    ss[k("km_veio_auto")] = True
                     st.number_input("Distância ida e volta (km) de Barueri-SP *", min_value=0.0, format="%.0f",
                                     key=k("km_ida_volta"), disabled=True,
                                     help="Rota de rodovia da fábrica (Av. Henrique Gonçalves Baptista, 2035 – "
                                          "Barueri) até o endereço de entrega, ida e volta.")
                     st.caption("🔒 " + ss[k("km_msg")] + " Calculado pelo endereço; não pode ser alterado.")
-                elif comum.adm_logado():
-                    # só o ADM (Área restrita aberta) pode digitar os km, quando a rota não sai
-                    st.number_input("Distância ida e volta (km) de Barueri-SP * (ADM)", min_value=0.0,
-                                    format="%.0f", key=k("km_ida_volta"),
-                                    **({} if k("km_ida_volta") in ss else {"value": None}))
-                    if dest and ss.get(k("km_msg")):
-                        st.caption(ss[k("km_msg")])
-                        st.button("🔄 Tentar calcular os km de novo", key=k("btn_km"),
-                                  on_click=lambda d=dest: atualizar_km(d, forcar=True))
                 else:
-                    ss[k("km_ida_volta")] = None
-                    if dest and ss.get(k("km_msg")):
-                        st.warning(ss[k("km_msg")].replace(" Informe os km manualmente.", "")
-                                   + " Confira o CEP ou o endereço e tente de novo. "
-                                   "Se não resolver, fale com o ADM Comercial.")
-                        st.button("🔄 Tentar calcular os km de novo", key=k("btn_km"),
-                                  on_click=lambda d=dest: atualizar_km(d, forcar=True))
+                    # a rota não saiu: o vendedor (ou o ADM) digita os km ida e volta; fica registrado no PDF
+                    if ss.pop(k("km_veio_auto"), False):
+                        ss.pop(k("km_ida_volta"), None)      # não aproveitar km calculado para outro endereço
+                    if dest or comum.adm_logado():
+                        st.number_input("Distância ida e volta (km) de Barueri-SP * (informar)", min_value=0.0,
+                                        format="%.0f", key=k("km_ida_volta"),
+                                        **({} if k("km_ida_volta") in ss else {"value": None}),
+                                        help="A rota não foi calculada pelo endereço. Informe os km de rodovia da fábrica "
+                                             "(Barueri) até o local da montagem, ida e volta. O valor vai identificado no PDF.")
+                        if dest and ss.get(k("km_msg")):
+                            st.warning(ss[k("km_msg")].replace(" Informe os km manualmente.", "").rstrip(". ")
+                                       + ". Informe os km ida e volta acima ou tente calcular de novo.")
+                            st.button("🔄 Tentar calcular os km de novo", key=k("btn_km"),
+                                      on_click=lambda d=dest: atualizar_km(d, forcar=True))
             if not sem_cobranca and ss.get(k("montagem_opcao")) not in (None, "Não contratar"):
                 st.radio("Lançamento da montagem no Focco", [LANC_PEDIDO, LANC_ITENS], key=k("lanc_montagem"),
                          horizontal=True,
@@ -771,6 +770,7 @@ def render(ano):
             frete_negociado=ss.get(k("frete_negociado")) or 0,
             montagem_negociada=ss.get(k("montagem_negociada")) or 0,
             km_ida_volta=(ss.get(k("km_ida_volta")) or 0) if not sp_capital else 0,
+            km_manual=bool(ss.get(k("km_ida_volta"))) and not sp_capital and ss.get(k("km_auto")) is None,
             frete_aplicacao=PEDIDO,
             montagem_aplicacao=PEDIDO,
             dividir=dividir_ativo(),
@@ -1112,7 +1112,8 @@ def render(ano):
              if (e.get("diluir_frete") or e.get("diluir_montagem")) else []),
            ("Montagem:", e["montagem_opcao"])]
     if e["km_ida_volta"]:
-        cab.append(("Distância:", f"{e['km_ida_volta']:.0f} km"))
+        cab.append(("Distância:", f"{e['km_ida_volta']:.0f} km"
+                    + (" (informada na simulação: rota não calculada)" if e.get("km_manual") else "")))
 
     def quadros_focco():
         """Quadros da 2ª página do PDF, no formato das telas do Focco."""

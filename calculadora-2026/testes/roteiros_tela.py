@@ -355,13 +355,20 @@ def u21():
     preencher(at, estado=None, cidade=None, contribuinte="Contribuinte do ICMS", finalidade="Representantes",
               cep_montagem=None)
     at.radio(key=P + "end_confirma").set_value("Sim, entrega e faturamento neste endereço").run()
-    if any(n.key == P + "km_ida_volta" for n in at.number_input):
-        return "rota falhou e o vendedor pode digitar os km"
+    ni = [n for n in at.number_input if n.key == P + "km_ida_volta"]
+    if not ni or ni[0].disabled:
+        return "rota falhou e o vendedor não consegue digitar os km"
     if not any(b.key == P + "btn_km" for b in at.button):
         return "sem botão para tentar de novo"
     at = calcular(at)
     if not any("rota não foi calculada" in e.value for e in at.error):
-        return "rota falhou e o cálculo não foi bloqueado"
+        return "km vazio e o cálculo não foi bloqueado"
+    # vendedor digita os km e calcula
+    at.number_input(key=P + "km_ida_volta").set_value(320.0).run()
+    at = calcular(at)
+    r = ok_calc(at, "u21")
+    if r:
+        return r
     # ADM pode digitar
     at2 = com_cnpj(nova(adm=True, rota="falha", tag="u21b"), C_RS)
     preencher(at2, estado=None, cidade=None, contribuinte="Contribuinte do ICMS", finalidade="Representantes",
