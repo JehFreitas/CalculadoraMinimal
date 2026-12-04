@@ -138,15 +138,16 @@ def _coord_por_cep(cep, uf):
         return None, ""
 
 
-def _localizar_destino(chave, destino):
-    """Tenta do mais preciso ao menos preciso, sempre conferindo a UF do resultado:
-    rua + número na cidade → texto limpo → CEP → centro da cidade (aproximado)."""
+def _candidatos_destino(chave, destino):
+    """Coordenadas candidatas do destino, da mais precisa à menos precisa, sempre conferindo a UF:
+    CEP (BrasilAPI) → rua + número na cidade → texto limpo → CEP no mapa → centro da cidade (aproximado).
+    Gera (coord, rótulo) ou (None, motivo)."""
     rua, cidade, uf, cep = _partes_endereco(destino)
     estado = UF_SIGLAS.get(uf, "")
     if cep:
         coord, rotulo = _coord_por_cep(cep, uf)       # 1º: pelo CEP (BrasilAPI)
         if coord:
-            return coord, rotulo
+            yield coord, rotulo
     tentativas = []
     if rua and cidade:
         tentativas.append(("", dict(address=rua, locality=cidade, region=estado,
@@ -158,18 +159,41 @@ def _localizar_destino(chave, destino):
         tentativas.append((f"{cidade}, {estado}, Brasil", None, " (centro da cidade: aproximado)"))
     if not tentativas:
         tentativas.append((destino.replace("·", ","), None, ""))
-    ultimo = "endereço não encontrado no mapa"
     for texto, estr, obs in tentativas:
         coord, rotulo = _ors_coord(chave, texto, uf, estr)
+        yield (coord, rotulo + obs) if coord else (None, rotulo)
+
+
+def _localizar_destino(chave, destino):
+    """Primeira coordenada encontrada para o destino (ou None e o motivo)."""
+    ultimo = "endereço não encontrado no mapa"
+    for coord, rotulo in _candidatos_destino(chave, destino):
         if coord:
-            return coord, rotulo + obs
+            return coord, rotulo
         ultimo = rotulo
     return None, ultimo
 
 
+def _motivo_ors(r):
+    """Mensagem de erro devolvida pelo OpenRouteService (ex.: ponto não roteável), quando houver."""
+    try:
+        err = r.json().get("error")
+        if isinstance(err, dict):
+            cod, msg = err.get("code"), err.get("message") or ""
+            if cod in (2010, 2099) or "routable point" in msg:
+                return "ponto não roteável: o mapa não achou rua perto do endereço"
+            if cod == 2009 or "could not be found" in msg.lower():
+                return "rota não encontrada até o endereço"
+            return msg[:120]
+        return str(err)[:120] if err else ""
+    except ValueError:
+        return ""
+
+
 def distancia_km(st, destino):
     """Distância de rodovia ida e volta (km) da fábrica em Barueri até o destino.
-    Retorna (km_ida_e_volta ou None, mensagem)."""
+    Tenta cada localização candidata do destino; se a rota não sair para uma (ex.: 404 de ponto não
+    roteável), passa para a próxima. Retorna (km_ida_e_volta ou None, mensagem)."""
     chave = (_secao(st, "rotas") or {}).get("ors_key")
     if not chave:
         return None, "Cálculo de km não configurado (Secrets [rotas] ors_key). Informe os km manualmente."
@@ -177,18 +201,28 @@ def distancia_km(st, destino):
         return None, "Sem endereço do cliente: consulte o CNPJ ou informe o endereço de entrega."
     try:
         origem = ORIGEM_COORD
-        dest, rotulo = _localizar_destino(chave, destino)
-        if not dest:
-            return None, f"Destino: {rotulo}. Informe os km manualmente."
-        r = requests.post(f"{ORS_ROTAS}/v2/directions/driving-car", timeout=TIMEOUT,
-                          headers={"Authorization": chave, "Content-Type": "application/json"},
-                          json={"coordinates": [list(origem), list(dest)]})
-        if r.status_code != 200:
-            return None, f"Rota indisponível ({r.status_code}). Informe os km manualmente."
-        metros = r.json()["routes"][0]["summary"]["distance"]
-        ida = metros / 1000
-        trecho = f"{ida:,.0f}".replace(",", ".")
-        return float(round(ida * 2)), f"Rota Barueri → {rotulo}: {trecho} km por trecho"
+        ultimo, achou = "endereço não encontrado no mapa", False
+        for dest, rotulo in _candidatos_destino(chave, destino):
+            if not dest:
+                ultimo = rotulo
+                continue
+            achou = True
+            r = requests.post(f"{ORS_ROTAS}/v2/directions/driving-car", timeout=TIMEOUT,
+                              headers={"Authorization": chave, "Content-Type": "application/json"},
+                              # radiuses -1: encaixa origem e destino na via mais próxima, sem limite de 350 m
+                              json={"coordinates": [list(origem), list(dest)], "radiuses": [-1, -1]})
+            if r.status_code == 200:
+                metros = r.json()["routes"][0]["summary"]["distance"]
+                ida = metros / 1000
+                trecho = f"{ida:,.0f}".replace(",", ".")
+                return float(round(ida * 2)), f"Rota Barueri → {rotulo}: {trecho} km por trecho"
+            motivo = _motivo_ors(r)
+            ultimo = f"Rota indisponível ({r.status_code}{': ' + motivo if motivo else ''})"
+            if r.status_code not in (404, 400):
+                break                      # chave, cota ou serviço fora: não adianta tentar outro ponto
+        if not achou:
+            return None, f"Destino: {ultimo}. Informe os km manualmente."
+        return None, f"{ultimo}. Informe os km manualmente."
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         return None, f"Falha no cálculo de km ({exc.__class__.__name__}). Informe os km manualmente."
 
